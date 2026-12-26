@@ -15,6 +15,7 @@ from pathlib import Path
 from hebbian_rua import RuaClient
 from hebbian_rua.client.contract.server_api import (
     CompiledJob,
+    ControlGroupState,
     Job,
     JobCompiled,
     JobJointsGoal,
@@ -66,9 +67,17 @@ def simulator_peer(socket_path: Path, stopped: threading.Event) -> None:
                     return
 
 
-async def check_compiler(server: RuaClient, joints: list[float]) -> None:
+async def check_compiler(server: RuaClient, sample: ControlGroupState) -> None:
     source = Job(
-        steps=[JobStep(arms={"arm": JobMove(goal=JobJointsGoal(joints=joints))})],
+        steps=[
+            JobStep(
+                control_groups={
+                    sample.control_group: JobMove(
+                        goal=JobJointsGoal(joints=sample.measured_joints)
+                    )
+                }
+            )
+        ],
     )
     outcome = await server.compile_job(source)
     if not isinstance(outcome, JobCompiled):
@@ -93,7 +102,9 @@ async def check_compiler(server: RuaClient, joints: list[float]) -> None:
         and isinstance(execution.phase.failure, PreparationFailure)
         and execution.phase.failure.reason == RejectionReason.not_enabled
     ):
-        raise RuntimeError("Compiled execution bypassed disabled-arm preparation")
+        raise RuntimeError(
+            "Compiled execution bypassed preparation for a disabled control group"
+        )
     print(
         "Installed SDK and native compiler agree on import, identity and live preparation"
     )
@@ -105,16 +116,16 @@ async def check_client(address: str) -> None:
     while time.monotonic() < deadline:
         async with RuaClient(address) as server:
             try:
-                state = await server.arm("arm").state()
+                state = await server.control_group("arm").state()
             except ConnectionError as error:
                 # WHY: The HTTP socket can answer before the simulator finishes its handshake.
                 last_connection_error = error
             else:
                 if state.measured_joints:
                     print(
-                        "Installed SDK received arm feedback from a user-owned socket connection"
+                        "Installed SDK received control group feedback from a user-owned socket connection"
                     )
-                    await check_compiler(server, list(state.measured_joints))
+                    await check_compiler(server, state)
                     return
         await asyncio.sleep(0.05)
     raise RuntimeError(
@@ -129,9 +140,14 @@ def check_server_cli(server_cli: str, address: str) -> None:
         text=True,
         check=True,
     )
-    arm_names = [arm["arm"] for arm in json.loads(result.stdout)["arms"]]
-    if arm_names != ["arm"]:
-        raise RuntimeError(f"Installed CLI did not report the arm: {result.stdout}")
+    control_group_names = [
+        sample["control_group"]
+        for sample in json.loads(result.stdout)["control_groups"]
+    ]
+    if control_group_names != ["arm"]:
+        raise RuntimeError(
+            f"Installed CLI did not report the control group: {result.stdout}"
+        )
     print("Installed CLI read server state")
 
 
@@ -156,11 +172,11 @@ def check_live_installation(server_binary: str) -> None:
                     "revision": 1,
                     "provisioning": {
                         "deployment": {"mode": "simulator"},
-                        "arms": {
+                        "control_groups": {
                             "arm": {
                                 "source": "profile",
                                 "profile": "so101-sim-only-no-real-arm",
-                                "profile_arm": "arm",
+                                "profile_control_group": "arm",
                             }
                         },
                     },

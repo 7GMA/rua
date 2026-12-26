@@ -1,4 +1,4 @@
-import type { ArmState } from "hebbian-rua";
+import type { ControlGroupState } from "hebbian-rua";
 import { match } from "ts-pattern";
 import {
   type InferenceMode,
@@ -31,20 +31,24 @@ function runState(run: Run): RunState {
     .exhaustive();
 }
 
-export function isRunArmEnabled(mode: ArmState["mode"]): boolean {
+export function isRunControlGroupEnabled(
+  mode: ControlGroupState["mode"],
+): boolean {
   return mode === "holding" || mode === "moving";
 }
 
-export function defaultRunArms(
-  arms: readonly Pick<ArmState, "arm" | "mode">[],
+export function defaultRunControlGroups(
+  controlGroups: readonly Pick<ControlGroupState, "control_group" | "mode">[],
 ): string[] {
-  return arms.filter(({ mode }) => isRunArmEnabled(mode)).map(({ arm }) => arm);
+  return controlGroups
+    .filter(({ mode }) => isRunControlGroupEnabled(mode))
+    .map(({ control_group: controlGroup }) => controlGroup);
 }
 
 export interface RunFormValues {
   task: string;
-  arm: string;
-  arms?: string[];
+  controlGroup: string;
+  controlGroups?: string[];
   cameras: string;
   provider: Provider | "";
   model: string;
@@ -80,7 +84,7 @@ export type StartDecision =
 export function decideStart(
   form: RunFormValues,
   run: Run | null,
-  armNames: string[],
+  controlGroupNames: string[],
   startPending: boolean,
 ): StartDecision {
   if (startPending) return { kind: "blocked", reason: "Starting the run…" };
@@ -91,18 +95,18 @@ export function decideStart(
     };
   if (form.task.trim() === "")
     return { kind: "blocked", reason: "Describe the task first." };
-  if (!armNames.includes(form.arm))
+  if (!controlGroupNames.includes(form.controlGroup))
     return {
       kind: "blocked",
       reason:
-        armNames.length === 0
-          ? "Waiting for the robot's arms."
-          : "Choose an arm.",
+        controlGroupNames.length === 0
+          ? "Waiting for the robot's control groups."
+          : "Choose a control group.",
     };
-  if (form.arms?.some((name) => !armNames.includes(name)))
+  if (form.controlGroups?.some((name) => !controlGroupNames.includes(name)))
     return {
       kind: "blocked",
-      reason: "Wait for all selected arms to connect.",
+      reason: "Wait for all selected control groups to connect.",
     };
   if (!form.provider)
     return { kind: "blocked", reason: "Choose a model provider." };
@@ -128,8 +132,8 @@ function buildRunRequest(
   form: RunFormValues & { provider: Provider },
 ): RunRequest {
   return {
-    arm: form.arm,
-    ...(form.arms ? { arms: form.arms } : {}),
+    control_group: form.controlGroup,
+    ...(form.controlGroups ? { control_groups: form.controlGroups } : {}),
     task: form.task.trim(),
     cameras: splitNames(form.cameras),
     settings: {

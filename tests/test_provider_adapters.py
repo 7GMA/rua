@@ -147,7 +147,7 @@ def test_provider_turn_preserves_history_correlation_and_robot_errors(
             }
 
             def custom_formatter(output: RobotOutput) -> ModelContent:
-                if isinstance(output.data, dict) and "arms" in output.data:
+                if isinstance(output.data, dict) and "control_groups" in output.data:
                     return ModelContent('{"arms":"selected by user"}', selected_images)
                 return default_formatter(output)
 
@@ -287,7 +287,7 @@ def test_provider_turn_preserves_history_correlation_and_robot_errors(
                 "invalid",
             ]
             assert isinstance(turn.results[0].data, dict)
-            assert isinstance(turn.results[0].data["arms"], list)
+            assert isinstance(turn.results[0].data["control_groups"], list)
             assert [result.is_error for result in turn.results] == [
                 False,
                 False,

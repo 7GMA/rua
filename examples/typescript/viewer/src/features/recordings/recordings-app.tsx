@@ -205,17 +205,19 @@ function Playback({
   }, [clock]);
   const state = timeline.state;
   const index = state ? sampleAtOrBefore(state.times, time) : -1;
-  const arms =
-    state?.arms.map((arm) => ({
-      arm: arm.arm,
-      basePose: arm.basePose,
-      measuredJoints: arm.measuredJoints.map((values) => values[index] ?? null),
-      commandedJoints: arm.commandedJoints.map(
+  const controlGroups =
+    state?.controlGroups.map((controlGroup) => ({
+      controlGroup: controlGroup.controlGroup,
+      basePose: controlGroup.basePose,
+      measuredJoints: controlGroup.measuredJoints.map(
         (values) => values[index] ?? null,
       ),
-      destinationJoints: arm.destinationJoints[index] ?? null,
-      destinationLimited: arm.destinationLimited[index] ?? false,
-      gripperOpening: arm.gripperOpening[index] ?? null,
+      commandedJoints: controlGroup.commandedJoints.map(
+        (values) => values[index] ?? null,
+      ),
+      destinationJoints: controlGroup.destinationJoints[index] ?? null,
+      destinationLimited: controlGroup.destinationLimited[index] ?? false,
+      gripperOpening: controlGroup.gripperOpening[index] ?? null,
     })) ?? [];
   if (end <= start) return <p>This recording has nothing to play.</p>;
   return (
@@ -288,7 +290,7 @@ function Playback({
             <RobotScene
               colorScheme={colorScheme}
               jointNames={state.jointNames}
-              arms={arms}
+              controlGroups={controlGroups}
               showTarget={preferences.showTargetJoints}
               showCommanded={preferences.showCommandedJoints}
               target={null}

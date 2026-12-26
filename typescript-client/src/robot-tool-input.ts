@@ -1,7 +1,7 @@
 import { match } from "ts-pattern";
 import { z } from "zod";
 import {
-  armCommandSchema,
+  controlGroupCommandSchema,
   jobSchema,
   posePreviewBatchRequestSchema,
   posePreviewCandidateSchema,
@@ -11,7 +11,7 @@ import type { RobotToolCall } from "./robot-tool-types.js";
 import type { JobAction, JobScope, RobotToolName } from "./tool-catalog.js";
 
 interface ToolInputContext {
-  readonly arm: string;
+  readonly controlGroup: string;
   readonly jobScope: JobScope;
   readonly jobActions: ReadonlySet<JobAction>;
   readonly availableToolNames: ReadonlyMap<string, RobotToolName>;
@@ -27,12 +27,12 @@ type ParsedRobotToolCall =
   | {
       readonly kind: "stop";
       readonly call: RobotToolCall;
-      readonly arm: string;
+      readonly controlGroup: string;
     }
   | {
       readonly kind: "preview";
       readonly call: RobotToolCall;
-      readonly arm: string;
+      readonly controlGroup: string;
       readonly poses: readonly Omit<
         z.infer<typeof posePreviewCandidateSchema>,
         "id"
@@ -47,7 +47,7 @@ type ParsedRobotToolCall =
   | {
       readonly kind: "rehome";
       readonly call: RobotToolCall;
-      readonly arm: string;
+      readonly controlGroup: string;
     }
   | {
       readonly kind: "invalid";
@@ -90,14 +90,14 @@ function convertModelArgumentsToServerUnits(value: unknown): unknown {
         unit.scale_to_server,
       );
     } else if (
-      key === "arms" &&
+      key === "control_groups" &&
       typeof item === "object" &&
       item !== null &&
       !Array.isArray(item)
     ) {
       converted[key] = Object.fromEntries(
-        Object.entries(item).map(([arm, target]) => [
-          arm,
+        Object.entries(item).map(([controlGroup, target]) => [
+          controlGroup,
           convertModelArgumentsToServerUnits(target),
         ]),
       );
@@ -134,26 +134,28 @@ function addMovementKind(value: unknown): unknown {
   );
 }
 
-function toolArm(
+function toolControlGroup(
   args: Record<string, unknown>,
   context: ToolInputContext,
 ): string {
   return context.jobScope.kind === "single"
-    ? context.arm
-    : z.string().parse(args["arm"]);
+    ? context.controlGroup
+    : z.string().parse(args["control_group"]);
 }
 
-// WHY: Scope the normalized operation so tool aliases cannot disagree about which arms they control.
-function targetedArms(call: ParsedRobotToolCall): string[] {
+// WHY: Scope the normalized operation so tool aliases cannot disagree about which control groups they control.
+function targetedControlGroups(call: ParsedRobotToolCall): string[] {
   return match(call)
     .with(
       { kind: "preview" },
       { kind: "rehome" },
       { kind: "stop" },
-      ({ arm }) => [arm],
+      ({ controlGroup }) => [controlGroup],
     )
     .with({ kind: "run_job" }, ({ job }) =>
-      job.steps.flatMap(({ arms }) => Object.keys(arms)),
+      job.steps.flatMap(({ control_groups: controlGroups }) =>
+        Object.keys(controlGroups),
+      ),
     )
     .with({ kind: "observe_robot" }, { kind: "invalid" }, () => [])
     .exhaustive();
@@ -176,17 +178,20 @@ export function parseRobotToolCall(
         const input = runJobArguments.parse(args);
         const job = jobSchema.parse({
           steps: input.steps.map((step) => {
-            const armActions =
+            const controlGroupActions =
               context.jobScope.kind === "single"
-                ? { [context.arm]: step }
-                : z.object({ arms: argumentsObject }).strict().parse(step).arms;
-            if (Object.keys(armActions).length === 0)
-              throw new Error("A step needs at least one arm");
+                ? { [context.controlGroup]: step }
+                : z
+                    .object({ control_groups: argumentsObject })
+                    .strict()
+                    .parse(step).control_groups;
+            if (Object.keys(controlGroupActions).length === 0)
+              throw new Error("A step needs at least one control group");
             return {
-              arms: Object.fromEntries(
-                Object.entries(armActions).map(([name, rawAction]) => {
+              control_groups: Object.fromEntries(
+                Object.entries(controlGroupActions).map(([name, rawAction]) => {
                   const raw = argumentsObject.parse(rawAction);
-                  const action = armCommandSchema.parse({
+                  const action = controlGroupCommandSchema.parse({
                     ...raw,
                     kind: raw["kind"] ?? ("goal" in raw ? "move" : "gripper"),
                     ...(Array.isArray(raw["waypoints"])
@@ -242,12 +247,12 @@ export function parseRobotToolCall(
           )
           .min(1)
           .parse(args["poses"]);
-        const arm = toolArm(args, context);
+        const controlGroup = toolControlGroup(args, context);
         if (
           Object.keys(args).some(
             (key) =>
               key !== "poses" &&
-              !(key === "arm" && context.jobScope.kind === "named"),
+              !(key === "control_group" && context.jobScope.kind === "named"),
           )
         )
           throw new Error("Unexpected preview arguments");
@@ -255,11 +260,11 @@ export function parseRobotToolCall(
           .omit({
             poses: true,
           })
-          .parse({ arm });
+          .parse({ control_group: controlGroup });
         return {
           kind: "preview",
           call,
-          arm: request.arm,
+          controlGroup: request.control_group,
           poses: poses.map((candidate) =>
             posePreviewCandidateSchema.omit({ id: true }).parse({
               pose: addMovementOrientationKind(candidate.pose),
@@ -268,14 +273,14 @@ export function parseRobotToolCall(
         };
       })
       .with("stop", () => {
-        const arm = toolArm(args, context);
+        const controlGroup = toolControlGroup(args, context);
         if (context.jobScope.kind === "single") stopArguments.parse(args);
-        else z.object({ arm: z.string() }).strict().parse(args);
-        return { kind: "stop", call, arm };
+        else z.object({ control_group: z.string() }).strict().parse(args);
+        return { kind: "stop", call, controlGroup };
       })
       .with("rehome", () => {
         stopArguments.parse(args);
-        return { kind: "rehome", call, arm: context.arm };
+        return { kind: "rehome", call, controlGroup: context.controlGroup };
       })
       .with("observe_robot", () => {
         const input = observeArguments.parse(args);
@@ -289,11 +294,13 @@ export function parseRobotToolCall(
       .exhaustive();
     const scope = context.jobScope;
     if (scope.kind === "named") {
-      const unselectedArm = targetedArms(parsed).find(
-        (arm) => !scope.arms.includes(arm),
+      const unselectedControlGroup = targetedControlGroups(parsed).find(
+        (controlGroup) => !scope.controlGroups.includes(controlGroup),
       );
-      if (unselectedArm !== undefined)
-        throw new Error(`Arm ${unselectedArm} is not available in this job`);
+      if (unselectedControlGroup !== undefined)
+        throw new Error(
+          `Control group ${unselectedControlGroup} is not available in this job`,
+        );
     }
     return parsed;
   } catch (error) {

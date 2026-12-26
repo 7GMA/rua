@@ -1,6 +1,9 @@
-import type { ArmState } from "hebbian-rua";
+import type { ControlGroupState } from "hebbian-rua";
 
-type FeedbackSample = Pick<ArmState, "arm" | "sampled_unix_nano">;
+type FeedbackSample = Pick<
+  ControlGroupState,
+  "control_group" | "sampled_unix_nano"
+>;
 type ObservedSample = { timestamp: string; receivedAt: number };
 
 const LIVE_COMMAND_FEEDBACK_MILLISECONDS = 500;
@@ -13,14 +16,17 @@ export function createFeedbackTracker(
   let samples = new Map<string, ObservedSample>();
 
   return {
-    observe(arms: readonly FeedbackSample[]) {
+    observe(controlGroups: readonly FeedbackSample[]) {
       lastStateAt = now();
       const currentSamples = new Map<string, ObservedSample>();
-      for (const { arm, sampled_unix_nano: timestamp } of arms) {
+      for (const {
+        control_group: controlGroup,
+        sampled_unix_nano: timestamp,
+      } of controlGroups) {
         if (timestamp === null) continue;
-        const previous = samples.get(arm);
+        const previous = samples.get(controlGroup);
         currentSamples.set(
-          arm,
+          controlGroup,
           previous?.timestamp === timestamp
             ? previous
             : { timestamp, receivedAt: lastStateAt },
@@ -36,10 +42,10 @@ export function createFeedbackTracker(
       return now() - lastStateAt < STATE_UPDATE_MILLISECONDS;
     },
     hasRecentSample(
-      arm: string,
+      controlGroup: string,
       maximumAge = LIVE_COMMAND_FEEDBACK_MILLISECONDS,
     ) {
-      const sample = samples.get(arm);
+      const sample = samples.get(controlGroup);
       return sample !== undefined && now() - sample.receivedAt < maximumAge;
     },
   };

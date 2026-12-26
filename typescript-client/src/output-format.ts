@@ -13,7 +13,7 @@ export type RobotOutput =
   | {
       readonly kind: "observation";
       readonly data: unknown;
-      readonly selectedArm: string;
+      readonly selectedControlGroup: string;
       readonly notes: readonly string[];
       readonly cameras: Record<string, Uint8Array>;
       readonly jobImages?: JobImageHistory;
@@ -83,8 +83,8 @@ export function renderOutput(
           ]
         : []),
       ...output.notes,
-      `Selected arm: ${output.selectedArm}.`,
-      `Arm state: ${text}`,
+      `Selected control group: ${output.selectedControlGroup}.`,
+      `Control group state: ${text}`,
       ...(output.missingOptionalCameras.length > 0
         ? [
             `Optional cameras unavailable: ${output.missingOptionalCameras.join(", ")}`,

@@ -1,33 +1,34 @@
-import type { ArmState } from "hebbian-rua";
+import type { ControlGroupState } from "hebbian-rua";
 import { Alert } from "@/components/ui/alert.js";
 import { Button } from "@/components/ui/button.js";
 import { describeInterlock } from "../../control-logic.js";
 import { errorMessage } from "../../errors.js";
-import { armControl } from "../../manual-jobs.js";
+import { groupControl } from "../../manual-jobs.js";
 import { formatMotionDetail } from "../../shared/measurements.js";
 
 export function InterlockStatus({
-  arm,
+  controlGroup,
   onMessage,
 }: {
-  arm: ArmState;
+  controlGroup: ControlGroupState;
   onMessage: (message: string) => void;
 }) {
-  if (arm.interlocks.length === 0) return null;
-  const needsApproval = arm.interlocks.some(
+  if (controlGroup.interlocks.length === 0) return null;
+  const needsApproval = controlGroup.interlocks.some(
     (interlock) => interlock.kind === "recovery_approval_required",
   );
   return (
     <Alert role="status" variant="destructive" className="gap-2">
-      Motion inhibited: {arm.interlocks.map(describeInterlock).join(", ")}
-      {arm.recovery_issue?.detail &&
-        `: ${formatMotionDetail(arm.recovery_issue.detail)}`}
+      Motion inhibited:{" "}
+      {controlGroup.interlocks.map(describeInterlock).join(", ")}
+      {controlGroup.recovery_issue?.detail &&
+        `: ${formatMotionDetail(controlGroup.recovery_issue.detail)}`}
       {needsApproval && (
         <Button
           variant="outline"
           className="w-fit whitespace-normal"
           onClick={() => {
-            void armControl(arm.arm)
+            void groupControl(controlGroup.control_group)
               .approveRecovery()
               .then((answer) => {
                 if (answer.status === "refused") onMessage(answer.detail);
@@ -35,7 +36,7 @@ export function InterlockStatus({
               .catch((error: unknown) => onMessage(errorMessage(error)));
           }}
         >
-          Arm is supported — approve recovery
+          I’m supporting the robot — approve recovery
         </Button>
       )}
     </Alert>

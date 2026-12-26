@@ -1,5 +1,5 @@
 import {
-  type ArmCommandOptions,
+  type ControlGroupCommandOptions,
   commandAnswerSchema,
   createInteractiveJob,
   type InteractiveJobOptions,
@@ -131,7 +131,7 @@ function start() {
         break;
       case "state":
         latestState = event.state;
-        viewerFeedback.observe(event.state.arms);
+        viewerFeedback.observe(event.state.control_groups);
         states.notify(event.state);
         break;
       case "run":
@@ -174,7 +174,7 @@ function motion(
 }
 const motionRequests = {
   sendCommand: (
-    arm: string,
+    controlGroup: string,
     command: RobotCommand,
     {
       signal,
@@ -187,7 +187,7 @@ const motionRequests = {
     motion(
       {
         kind: "send",
-        arm,
+        control_group: controlGroup,
         command,
         gripperOpening,
         expectedRevision,
@@ -230,11 +230,15 @@ export const serverConnection = {
       return id;
     }, options);
   },
-  async preview(arm: string, pose: PreviewPose) {
-    const answer = await request({ kind: "preview", arm, pose });
+  async preview(controlGroup: string, pose: PreviewPose) {
+    const answer = await request({
+      kind: "preview",
+      control_group: controlGroup,
+      pose,
+    });
     return previewAnswerSchema.parse(answer);
   },
-  arm(arm: string, options: ArmCommandOptions = {}) {
+  controlGroup(controlGroup: string, options: ControlGroupCommandOptions = {}) {
     const power = async (
       action: Extract<ManualRequest, { kind: "power" }>["action"],
     ) =>
@@ -242,7 +246,7 @@ export const serverConnection = {
         await request(
           {
             kind: "power",
-            arm,
+            control_group: controlGroup,
             action,
             waitForOutcome: options.waitForOutcome,
           },

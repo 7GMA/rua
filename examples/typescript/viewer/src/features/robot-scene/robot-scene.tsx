@@ -36,9 +36,9 @@ type Position = [number, number, number];
 const CAMERA_UP: Position = [0, 0, 1];
 const DEFAULT_CAMERA_POSITION: Position = [0.65, -0.65, 0.55];
 const DEFAULT_CAMERA_TARGET: Position = [0.16, 0, 0.14];
-type SceneArm = {
-  arm: string;
-  basePose: RobotState["arms"][number]["base_pose"];
+type SceneControlGroup = {
+  controlGroup: string;
+  basePose: RobotState["control_groups"][number]["base_pose"];
   measuredJoints: (number | null)[];
   commandedJoints?: (number | null)[] | null;
   destinationJoints?: number[] | null;
@@ -47,7 +47,7 @@ type SceneArm = {
   gripperAngleRadians?: number;
 };
 export type SceneProjection = {
-  arm: string;
+  controlGroup: string;
   joints: number[];
   opening: number;
   withinTolerance: boolean;
@@ -59,7 +59,7 @@ export type RobotSceneProps = {
   cameraPosition?: Position;
   cameraTarget?: Position;
   jointNames: string[];
-  arms: SceneArm[];
+  controlGroups: SceneControlGroup[];
   showTarget: boolean;
   showCommanded: boolean;
   target: Position | null;
@@ -70,9 +70,9 @@ export type RobotSceneProps = {
   onProjectionValidityChange?: (valid: boolean) => void;
 };
 
-function ArmModels({
+function ControlGroupModels({
   template,
-  arm,
+  controlGroup,
   jointNames,
   showTarget,
   showCommanded,
@@ -81,7 +81,7 @@ function ArmModels({
   onProjectionValidityChange,
 }: {
   template: URDFRobot;
-  arm: SceneArm;
+  controlGroup: SceneControlGroup;
   jointNames: string[];
   showTarget: boolean;
   showCommanded: boolean;
@@ -93,8 +93,9 @@ function ArmModels({
   const lastValidPreview = useRef<{ joints: number[]; opening: number } | null>(
     null,
   );
-  const [baseX = 0, baseY = 0, baseZ = 0] = arm.basePose?.position_meters ?? [];
-  const baseYaw = arm.basePose?.yaw_radians ?? 0;
+  const [baseX = 0, baseY = 0, baseZ = 0] =
+    controlGroup.basePose?.position_meters ?? [];
+  const baseYaw = controlGroup.basePose?.yaw_radians ?? 0;
   const models = useMemo(() => {
     const measured = template.clone() as URDFRobot;
     const commanded = template.clone() as URDFRobot;
@@ -104,7 +105,7 @@ function ArmModels({
       model.position.set(baseX, baseY, baseZ);
       model.rotation.z = baseYaw;
       // WHY: URDFLoader clamps to the URDF's nominal limits and cloning resets
-      // ignoreLimits; draw the joints the server reports within the arm's calibrated range.
+      // ignoreLimits; draw the joints the server reports within the control group's calibrated range.
       for (const joint of Object.values(model.joints))
         joint.ignoreLimits = true;
     }
@@ -126,18 +127,18 @@ function ArmModels({
   );
   useEffect(() => {
     const measuredAvailable =
-      arm.measuredJoints.length === jointNames.length &&
-      arm.measuredJoints.every((joint) => joint !== null);
+      controlGroup.measuredJoints.length === jointNames.length &&
+      controlGroup.measuredJoints.every((joint) => joint !== null);
     models.measured.visible = measuredAvailable;
     if (measuredAvailable)
       setRobotJoints(
         models.measured,
         jointNames,
-        arm.measuredJoints,
-        arm.gripperOpening,
-        arm.gripperAngleRadians,
+        controlGroup.measuredJoints,
+        controlGroup.gripperOpening,
+        controlGroup.gripperAngleRadians,
       );
-    const commanded = arm.commandedJoints;
+    const commanded = controlGroup.commandedJoints;
     models.commanded.visible = Boolean(
       showCommanded &&
         commanded &&
@@ -149,9 +150,9 @@ function ArmModels({
         models.commanded,
         jointNames,
         commanded,
-        arm.gripperOpening,
+        controlGroup.gripperOpening,
       );
-    const destination = arm.destinationJoints;
+    const destination = controlGroup.destinationJoints;
     models.destination.visible = Boolean(
       showTarget &&
         destination &&
@@ -163,10 +164,10 @@ function ArmModels({
         models.destination,
         jointNames,
         destination,
-        arm.gripperOpening,
+        controlGroup.gripperOpening,
       );
     invalidate();
-  }, [arm, jointNames, models, showTarget, showCommanded, invalidate]);
+  }, [controlGroup, jointNames, models, showTarget, showCommanded, invalidate]);
 
   const jointNamesKey = JSON.stringify(jointNames);
   const surfaceHeight = surfaceGuard?.surface_height_meters;
@@ -174,7 +175,7 @@ function ArmModels({
   useEffect(() => {
     const names = JSON.parse(jointNamesKey) as string[];
     models.preview.visible =
-      projection?.arm === arm.arm &&
+      projection?.controlGroup === controlGroup.controlGroup &&
       projection.joints.length === names.length &&
       projection.joints.every(Number.isFinite);
     if (!models.preview.visible || !projection) {
@@ -229,7 +230,7 @@ function ArmModels({
     invalidate();
   }, [
     projection,
-    arm.arm,
+    controlGroup.controlGroup,
     jointNamesKey,
     models,
     baseZ,
@@ -341,14 +342,14 @@ function SceneControls({
 
 function RobotSceneCanvas(
   props: RobotSceneProps & {
-    modelArm: string;
+    modelControlGroup: string;
     resetViewRef: Ref<() => void>;
   },
 ) {
-  const { colorScheme, resetViewRef, modelArm } = props;
+  const { colorScheme, resetViewRef, modelControlGroup } = props;
   const dark = colorScheme === "dark";
   const loaded = useRobotModel(
-    `/model/${encodeURIComponent(modelArm)}/robot.urdf`,
+    `/model/${encodeURIComponent(modelControlGroup)}/robot.urdf`,
   );
   if (loaded === null) return <p>Loading SO-101 model…</p>;
   if (loaded.error !== null) return <p>{loaded.error}</p>;
@@ -368,11 +369,11 @@ function RobotSceneCanvas(
           rotation={[Math.PI / 2, 0, 0]}
         />
         <axesHelper args={[0.2]} />
-        {props.arms.map((arm) => (
-          <ArmModels
-            key={arm.arm}
+        {props.controlGroups.map((controlGroup) => (
+          <ControlGroupModels
+            key={controlGroup.controlGroup}
             template={robotModel}
-            arm={arm}
+            controlGroup={controlGroup}
             jointNames={props.jointNames}
             showTarget={props.showTarget}
             showCommanded={props.showCommanded}
@@ -396,11 +397,13 @@ function RobotSceneCanvas(
 
 export function RobotScene(props: RobotSceneProps) {
   const resetViewRef = useRef<(() => void) | null>(null);
-  const modelArm = props.arms[0]?.arm;
+  const modelControlGroup = props.controlGroups[0]?.controlGroup;
   const supportedJoints =
     props.jointNames.length === SO101_JOINTS.length &&
     SO101_JOINTS.every((joint, index) => joint === props.jointNames[index]);
-  const destinationArms = props.arms.filter((arm) => arm.destinationJoints);
+  const destinationControlGroups = props.controlGroups.filter(
+    (controlGroup) => controlGroup.destinationJoints,
+  );
   return (
     <section className="robot-scene" aria-label="Robot visualization">
       <header>
@@ -409,14 +412,14 @@ export function RobotScene(props: RobotSceneProps) {
         </Button>
       </header>
       <div className="robot-scene-canvas">
-        {supportedJoints && modelArm !== undefined && (
+        {supportedJoints && modelControlGroup !== undefined && (
           <RobotSceneCanvas
             {...props}
-            modelArm={modelArm}
+            modelControlGroup={modelControlGroup}
             resetViewRef={resetViewRef}
           />
         )}
-        {!props.jointNames.length && <p>Waiting for arm data…</p>}
+        {!props.jointNames.length && <p>Waiting for joint feedback…</p>}
         {props.jointNames.length > 0 && !supportedJoints && (
           <p>3D assets are available for the SO-101 only.</p>
         )}
@@ -427,11 +430,11 @@ export function RobotScene(props: RobotSceneProps) {
               constant while destinations appear and disappear. */}
           {props.showTarget && (
             <p className="robot-scene-note robot-scene-destination-note">
-              {destinationArms.length > 0
-                ? `Destination: ${destinationArms
+              {destinationControlGroups.length > 0
+                ? `Destination: ${destinationControlGroups
                     .map(
-                      (arm) =>
-                        `${arm.arm}${arm.destinationLimited ? " (limited stop)" : ""}`,
+                      (controlGroup) =>
+                        `${controlGroup.controlGroup}${controlGroup.destinationLimited ? " (limited stop)" : ""}`,
                     )
                     .join(", ")}. Gripper shown at measured opening.`
                 : "\u00a0"}
@@ -443,10 +446,10 @@ export function RobotScene(props: RobotSceneProps) {
               Gray: measured. Purple: commanded. Green: destination. Teal:
               preview (amber if approximate, gray if stale).
             </p>
-            {props.arms.map((arm) => (
-              <div key={arm.arm}>
-                <strong>{arm.arm}</strong>
-                {arm.measuredJoints.map((joint, index) => (
+            {props.controlGroups.map((controlGroup) => (
+              <div key={controlGroup.controlGroup}>
+                <strong>{controlGroup.controlGroup}</strong>
+                {controlGroup.measuredJoints.map((joint, index) => (
                   <span key={props.jointNames[index] ?? index}>
                     {" "}
                     {props.jointNames[index] ?? `J${index + 1}`}:{" "}

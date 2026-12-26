@@ -10,16 +10,19 @@ import {
   McapStreamReader,
 } from "@mcap/core";
 import {
-  armStateSchema,
   commandPlan,
   commandRecordSchema,
   commandWasLimited,
+  controlGroupStateSchema,
   traceSpanSchema,
   unixNanosSchema,
 } from "hebbian-rua";
 import * as z from "zod";
 import { ZSTDDecoder } from "zstddec";
-import type { ArmTrack, StateTrack } from "./features/telemetry/state-track.js";
+import type {
+  ControlGroupTrack,
+  StateTrack,
+} from "./features/telemetry/state-track.js";
 import type { TraceSpan } from "./span-time.js";
 
 const MAXIMUM_EVENTS_PER_GROUP = 5000;
@@ -59,19 +62,45 @@ const recordedSpanSchema = z
     }),
   );
 
-const armSampleSchema = z.object({
-  arm: z.string(),
-  base_pose: armStateSchema.shape.base_pose.default(null),
+const controlGroupSampleSchema = z.object({
+  control_group: z.string(),
+  base_pose: controlGroupStateSchema.shape.base_pose.default(null),
   measured_joints: z.array(z.number()),
   commanded_joints: z.array(z.number()).nullish(),
   gripper_opening: z.number().nullish(),
   active_command: commandRecordSchema.nullish(),
 });
-const serverSampleSchema = z.object({
-  joint_names: z.array(z.string()),
-  arms: z.array(armSampleSchema),
-});
-type ArmSample = z.infer<typeof armSampleSchema>;
+// WHY: Archived /server/state snapshots predate the control group API.
+// Normalize only the fields the player reads, leaving the recording untouched.
+function archivedGroupSample(value: unknown): unknown {
+  if (!isObject(value)) return value;
+  const { arm, active_command, ...sample } = value;
+  let activeCommand = active_command;
+  if (isObject(active_command) && isObject(active_command["command"])) {
+    const { group_id, ...command } = active_command["command"];
+    if (command["kind"] === "move") {
+      activeCommand = {
+        ...active_command,
+        command: { ...command, synchronized_move_id: group_id ?? null },
+      };
+    }
+  }
+  return { ...sample, control_group: arm, active_command: activeCommand };
+}
+
+const serverSampleSchema = z.preprocess(
+  (value) =>
+    isObject(value) &&
+    !("control_groups" in value) &&
+    Array.isArray(value["arms"])
+      ? { ...value, control_groups: value["arms"].map(archivedGroupSample) }
+      : value,
+  z.object({
+    joint_names: z.array(z.string()),
+    control_groups: z.array(controlGroupSampleSchema),
+  }),
+);
+type ControlGroupSample = z.infer<typeof controlGroupSampleSchema>;
 
 interface TimelineEvent {
   timestamp: number;
@@ -131,13 +160,13 @@ function eventData(topic: string, value: unknown): Record<string, unknown> {
   return { ...rest, event: { ...event, cameras } };
 }
 
-function armTrack(
-  arm: string,
-  snapshots: (ArmSample | null)[],
+function controlGroupTrack(
+  controlGroup: string,
+  snapshots: (ControlGroupSample | null)[],
   jointCount: number,
-): ArmTrack {
+): ControlGroupTrack {
   const joints = (
-    pick: (snapshot: ArmSample) => number[] | null | undefined,
+    pick: (snapshot: ControlGroupSample) => number[] | null | undefined,
   ): (number | null)[][] =>
     Array.from({ length: jointCount }, (_, index) =>
       snapshots.map((snapshot) => {
@@ -146,7 +175,7 @@ function armTrack(
       }),
     );
   return {
-    arm,
+    controlGroup,
     basePose:
       snapshots.find((snapshot) => snapshot !== null)?.base_pose ?? null,
     measuredJoints: joints((snapshot) => snapshot.measured_joints),
@@ -165,31 +194,41 @@ function armTrack(
 }
 
 function stateTrack(
-  samples: { time: number; jointNames: string[]; arms: ArmSample[] }[],
+  samples: {
+    time: number;
+    jointNames: string[];
+    control_groups: ControlGroupSample[];
+  }[],
 ): StateTrack | null {
   if (samples.length === 0) return null;
   samples.sort((first, second) => first.time - second.time);
   const jointNames =
     samples.findLast((sample) => sample.jointNames.length > 0)?.jointNames ??
     [];
-  const snapshotsByArm = new Map<string, (ArmSample | null)[]>();
+  const snapshotsByControlGroup = new Map<
+    string,
+    (ControlGroupSample | null)[]
+  >();
   for (const [index, sample] of samples.entries()) {
-    for (const snapshots of snapshotsByArm.values()) snapshots.push(null);
-    for (const arm of sample.arms) {
-      let snapshots = snapshotsByArm.get(arm.arm);
+    for (const snapshots of snapshotsByControlGroup.values())
+      snapshots.push(null);
+    for (const groupSample of sample.control_groups) {
+      let snapshots = snapshotsByControlGroup.get(groupSample.control_group);
       if (!snapshots) {
-        snapshots = new Array<ArmSample | null>(index + 1).fill(null);
-        snapshotsByArm.set(arm.arm, snapshots);
+        snapshots = new Array<ControlGroupSample | null>(index + 1).fill(null);
+        snapshotsByControlGroup.set(groupSample.control_group, snapshots);
       }
-      snapshots[index] = arm;
+      snapshots[index] = groupSample;
     }
   }
   return {
     times: samples.map((sample) => sample.time),
     jointNames,
-    arms: [...snapshotsByArm.entries()]
+    controlGroups: [...snapshotsByControlGroup.entries()]
       .sort(([first], [second]) => first.localeCompare(second))
-      .map(([arm, snapshots]) => armTrack(arm, snapshots, jointNames.length)),
+      .map(([controlGroup, snapshots]) =>
+        controlGroupTrack(controlGroup, snapshots, jointNames.length),
+      ),
   };
 }
 
@@ -339,8 +378,11 @@ async function buildTimeline(
   const events: TimelineEvent[] = [];
   const eventCounts = { model: 0, other: 0 };
   const spans = new Map<string, TraceSpan>();
-  const samples: { time: number; jointNames: string[]; arms: ArmSample[] }[] =
-    [];
+  const samples: {
+    time: number;
+    jointNames: string[];
+    control_groups: ControlGroupSample[];
+  }[] = [];
   const clips = new Map<string, RecordingClip>();
   const startedSegments = new Set<string>();
   const endedSegments = new Set<string>();
@@ -401,7 +443,7 @@ async function buildTimeline(
         samples.push({
           time,
           jointNames: sample.joint_names,
-          arms: sample.arms,
+          control_groups: sample.control_groups,
         });
       } else if (topic === "/trace/spans") {
         const span = recordedSpanSchema.parse(value);

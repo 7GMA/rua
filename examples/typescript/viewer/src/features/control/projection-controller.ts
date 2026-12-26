@@ -2,10 +2,14 @@ import type { PoseProjection, PreviewAnswer, PreviewPose } from "hebbian-rua";
 import { errorMessage } from "../../errors.js";
 import { createLatestOnly } from "../../lib/latest-only.js";
 
-type ProjectionRequest = { arm: string; pose: PreviewPose; position: number[] };
+type ProjectionRequest = {
+  controlGroup: string;
+  pose: PreviewPose;
+  position: number[];
+};
 
 export interface SolvedProjection {
-  arm: string;
+  controlGroup: string;
   requestPose: PreviewPose;
   projection: PoseProjection;
   requestedPosition: number[];
@@ -15,7 +19,7 @@ export interface SolvedProjection {
 // clearing the target invalidates all outstanding answers.
 export function createProjectionController(dependencies: {
   currentRequest: () => ProjectionRequest | null;
-  preview: (arm: string, pose: PreviewPose) => Promise<PreviewAnswer>;
+  preview: (controlGroup: string, pose: PreviewPose) => Promise<PreviewAnswer>;
   onPending: () => void;
   onCalculating: () => void;
   onClear: () => void;
@@ -28,13 +32,16 @@ export function createProjectionController(dependencies: {
   const latestRequest = createLatestOnly<ProjectionRequest>(
     async (request) => {
       const askedInEpoch = epoch;
-      const answer = await dependencies.preview(request.arm, request.pose);
+      const answer = await dependencies.preview(
+        request.controlGroup,
+        request.pose,
+      );
       if (askedInEpoch !== epoch) return;
       if (answer.status === "refused") throw new Error(answer.detail);
       const current = dependencies.currentRequest();
       dependencies.onSolution(
         {
-          arm: request.arm,
+          controlGroup: request.controlGroup,
           requestPose: request.pose,
           projection: answer.projection,
           requestedPosition: request.position,
