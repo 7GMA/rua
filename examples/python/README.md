@@ -1,21 +1,26 @@
 # Python examples
 
-For an assigned arm, follow the [Hebbian RUA Cloud Quickstart](../../docs/cloud-quickstart.md)
+For an assigned robot, follow the [Hebbian RUA Cloud Quickstart](../../docs/cloud-quickstart.md)
 and use its [terminal agent connection steps](../../docs/cloud-quickstart.md#run-a-terminal-agent). For your own
-arm, [start a local server](../../docs/getting-started.md). Use
+robot, [start a local server](../../docs/getting-started.md). Use
 [simulation](../../docs/simulation.md) for testing without hardware. The examples connect to the API at `RUA_API_URL`
 or the local default, and to the robot in `RUA_ROBOT` or the only robot available.
-The example environment installs the published Python SDK pinned in
-`pyproject.toml`. Run a server of the same version. From the repository root:
+Use matching SDK and server builds. The published 0.3.0 SDK predates
+control groups. To try this checkout before the next release, run commands
+from the repository root with `uv run --locked python` and use paths such as
+`examples/python/agent_quickstart.py`.
+
+For a matching release, the example environment installs the Python SDK
+pinned in `pyproject.toml`.
 
 ```sh
 cd examples/python
 uv sync --locked
 ```
 
-## Read your arm's state
+## Read robot state
 
-From this directory, run this check with the arm disabled.
+Run this check with the robot disabled.
 
 ```sh
 uv run python - <<'PYTHON'
@@ -25,8 +30,8 @@ from hebbian_rua import RuaClient
 async def main():
     async with RuaClient() as server:
         state = await server.state()
-        for arm in state.control_groups:
-            print(arm.control_group, arm.mode, arm.measured_joints)
+        for group in state.control_groups:
+            print(group.control_group, group.mode, group.joint_names, group.measured_joints)
 
 asyncio.run(main())
 PYTHON
@@ -43,8 +48,11 @@ If hardware is unavailable, use the [simulation quickstart](../../docs/simulatio
 
 Set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY` in the environment
 or `.env`. Configure LiveKit on the server for the normal camera workflow.
-[`agent_quickstart.py`](agent_quickstart.py) enables the arm and gives the model
-motion tools. Pass the provider. OpenAI defaults to GPT-6.3 Astra. Other providers require a model ID.
+[`agent_quickstart.py`](agent_quickstart.py) enables one control group and
+gives the model motion tools. If the server has several groups, select one
+with `--control-group NAME`. The example exits before enabling a read-only
+group. Pass the provider. OpenAI defaults to GPT-6.3 Astra. Other providers
+require a model ID.
 
 ```sh
 uv run agent_quickstart.py --provider openai \
@@ -56,7 +64,14 @@ Add `--persistent-reasoning` to opt in on GPT-6.3 Astra. The example polls
 OpenAI in background mode and includes the hosted clock on each turn. The
 deadline is 24 hours and includes time spent waiting on robot tools.
 
-Run `uv run agent_quickstart.py --help` for arm, camera, server, and model
+The example checks the selected group's capabilities with `describe_robot()`.
+It offers Cartesian goals and pose previews when available. For a
+[joint-only group](../rotary_joint/README.md), it asks the model for
+`joints_degrees` in the group's reported joint order. It offers gripper
+actions only when `gripper_access` is `commandable`. The same tool configuration
+limits both the model's choices and the calls the agent accepts.
+
+Run `uv run agent_quickstart.py --help` for control group, camera, server, and model
 options. See [Write your own loop](../../docs/write-your-own-loop.md) and
 [Model output](../../docs/model-output.md) when adapting the example.
 
@@ -84,7 +99,7 @@ outcome ends the run.
 
 ## Example scope
 
-- The arm state snippet reads a single snapshot. Continuous monitoring and
+- The robot state snippet reads a single snapshot. Continuous monitoring and
   robot control are outside its scope.
 - `hello_robot.py` previews and executes a scripted move. Camera-based target
   selection and model-driven decisions are outside its scope.
