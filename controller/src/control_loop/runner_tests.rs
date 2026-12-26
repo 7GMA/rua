@@ -79,20 +79,7 @@ impl Plant for ScriptedPlant {
         if let Some(next) = self.readings.pop_front() {
             self.last = next;
         }
-        feedback.positions.clone_from(&self.last.positions);
-        feedback.velocities.clone_from(&self.last.velocities);
-        feedback.efforts.clone_from(&self.last.efforts);
-        feedback
-            .temperatures_celsius
-            .clone_from(&self.last.temperatures_celsius);
-        feedback
-            .voltages_volts
-            .clone_from(&self.last.voltages_volts);
-        feedback
-            .environment_confirmations
-            .clone_from(&self.last.environment_confirmations);
-        feedback.gripper_angle = self.last.gripper_angle;
-        feedback.fault.clone_from(&self.last.fault);
+        feedback.clone_from(&self.last);
         Ok(())
     }
 
@@ -207,11 +194,7 @@ fn at(positions: [f64; 2]) -> Feedback {
         positions: positions.to_vec(),
         velocities: vec![0.0; 2],
         efforts: vec![0.0; 2],
-        temperatures_celsius: Vec::new(),
-        voltages_volts: Vec::new(),
-        environment_confirmations: Vec::new(),
-        gripper_angle: None,
-        fault: None,
+        ..Feedback::default()
     }
 }
 
@@ -531,16 +514,15 @@ fn a_lost_bus_recovers_a_verified_hold_without_releasing_torque() {
 fn disabled_reconnection_reports_only_a_new_validated_measurement_as_live() {
     let calls = Calls::default();
     let config = config("disabled-reconnection");
+    let mut initial = at([0.1, 0.2]);
+    initial.source_frame_id = Some(uuid::Uuid::new_v4().try_into().unwrap());
     let mut invalid = at([0.3, 0.4]);
     invalid.velocities.clear();
+    let recovered_frame = uuid::Uuid::new_v4().try_into().unwrap();
+    let mut recovered = at([0.5, 0.6]);
+    recovered.source_frame_id = Some(recovered_frame);
     let mut plant = ScriptedPlant::new(
-        vec![
-            at([0.1, 0.2]),
-            at([0.2, 0.3]),
-            invalid,
-            at([0.4, 0.5]),
-            at([0.5, 0.6]),
-        ],
+        vec![initial, at([0.2, 0.3]), invalid, at([0.4, 0.5]), recovered],
         &calls,
     );
     let link = test_link(&config);
@@ -556,10 +538,12 @@ fn disabled_reconnection_reports_only_a_new_validated_measurement_as_live() {
         let sample = next_sample(&mut runner);
         assert!(sample.idle_disconnected());
         assert_eq!(sample.positions, [0.1, 0.2]);
+        assert!(sample.source_frame_id.is_none());
     }
     let sample = next_sample(&mut runner);
     assert_eq!(sample.mode, ControlGroupMode::Reconnected);
     assert_eq!(sample.positions, [0.5, 0.6]);
+    assert_eq!(sample.source_frame_id, Some(recovered_frame));
     assert_eq!(count(&calls.enable), 0);
     assert_eq!(count(&calls.position_writes), 0);
 }

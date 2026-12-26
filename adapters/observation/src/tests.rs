@@ -152,12 +152,14 @@ fn start_reads(listener: &UnixListener, gripper: bool) -> (BufReader<UnixStream>
 
 #[test]
 fn fresh_measurements_follow_each_request_and_disconnection_requires_a_new_handshake() {
+    let frame = Uuid::new_v4();
     exercise(
         true,
         Duration::from_secs(1),
-        |listener| {
+        move |listener| {
             let (mut stream, connection) = start_reads(&listener, true);
             let mut first = sample(&connection, 1);
+            first["source_frame_id"] = json!(frame);
             first["gripper_radians"] = json!(0.375);
             writeln!(stream.get_mut(), "{first}").unwrap();
             assert_eq!(
@@ -183,12 +185,14 @@ fn fresh_measurements_follow_each_request_and_disconnection_requires_a_new_hands
             assert_eq!(feedback.efforts, [0.75, 0.625]);
             assert_eq!(source.effort_unit(), Some(EffortUnit::NewtonMetres));
             assert_eq!(feedback.gripper_angle, Some(0.375));
+            assert_eq!(feedback.source_frame_id, Some(frame.try_into().unwrap()));
             assert!(feedback.fault.is_none());
             let failure = source.read_feedback_into(&mut feedback).unwrap_err();
             assert!(format!("{failure:#}").contains("disconnected"));
             source.read_feedback_into(&mut feedback).unwrap();
             assert_eq!(feedback.positions, [0.25, -0.5]);
             assert_eq!(feedback.gripper_angle, Some(0.625));
+            assert!(feedback.source_frame_id.is_none());
         },
     );
 }
@@ -230,6 +234,16 @@ fn stale_mismatched_and_malformed_samples_are_not_feedback() {
     for (field, invalid) in [
         ("connection_id", json!(Uuid::nil())),
         ("request_id", json!(2)),
+        ("source_frame_id", json!(Uuid::nil())),
+        (
+            "source_frame_id",
+            json!("00000000-0000-1000-8000-000000000000"),
+        ),
+        (
+            "source_frame_id",
+            json!("00000000-0000-4000-0000-000000000000"),
+        ),
+        ("source_frame_id", json!("not-a-uuid")),
         ("captured_monotonic_ns", json!(1)),
         ("captured_monotonic_ns", json!(u64::MAX)),
         ("positions_radians", json!([0.0])),
