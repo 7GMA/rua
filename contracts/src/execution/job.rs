@@ -379,7 +379,7 @@ pub struct CompilationTarget {
     pub controller_group: Option<String>,
     pub configuration_identity: String,
     pub joint_count: usize,
-    pub jaw_closing_axis: crate::JawClosingAxis,
+    pub jaw_closing_axis: Option<crate::JawClosingAxis>,
     pub control_mode: MotionStrategy,
     pub joint_limits: Vec<[f64; 2]>,
     pub max_joint_speed: f64,
@@ -388,9 +388,23 @@ pub struct CompilationTarget {
     pub has_gripper: bool,
 }
 
+impl CompilationTarget {
+    #[must_use]
+    pub fn gripper_access(&self) -> Option<crate::PlantAccess> {
+        self.has_gripper.then_some(match self.control_mode {
+            MotionStrategy::ObservationOnly => crate::PlantAccess::ObservationOnly,
+            MotionStrategy::GripperOnly
+            | MotionStrategy::PlannedIk
+            | MotionStrategy::PlannedJoints
+            | MotionStrategy::LearnedPolicy => crate::PlantAccess::Commandable,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MotionStrategy {
+    PlannedJoints,
     PlannedIk,
     LearnedPolicy,
     GripperOnly,
@@ -400,7 +414,7 @@ pub enum MotionStrategy {
 impl MotionStrategy {
     #[must_use]
     pub fn supports_joint_moves(self) -> bool {
-        matches!(self, Self::PlannedIk)
+        matches!(self, Self::PlannedJoints | Self::PlannedIk)
     }
 
     #[must_use]

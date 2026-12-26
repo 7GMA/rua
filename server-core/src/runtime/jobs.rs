@@ -132,7 +132,7 @@ impl JobRuntime {
                         joint_count: target.joint_count,
                         supports_joint_moves: target.control_mode.supports_joint_moves(),
                         supports_pose_moves: target.control_mode.supports_pose_moves(),
-                        has_gripper: target.has_gripper,
+                        gripper_access: target.gripper_access(),
                     },
                 )
             })

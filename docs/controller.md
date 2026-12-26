@@ -306,6 +306,20 @@ Unix controllers support learned policy inference, an independent guard,
 and local trace spooling. After connection loss, the firmware stops sending
 setpoints and powered servos can hold their last goal.
 
+## Joint-only control groups
+
+The [turntable example](../examples/rotary_joint/README.md) runs a local
+profile and URDF with one revolute joint. A profile without a tool frame
+defaults to `controller = "joints"`. Omit the jaw settings and gripper.
+Pose controllers and Feetech profiles require both `tool_frame` and
+`jaw_closing_axis`.
+
+A writable joint-only group uses `planned_joints` for compilation. It accepts
+joint goals, joint waypoints and rehoming. It rejects pose goals, pose
+previews, interactive pose jobs and gripper commands. State reports
+`controller: "joints"`, with no tool pose, jaw axis or gripper opening.
+Read-only groups still reject motion regardless of their model.
+
 ## Adding an arm backend
 
 Start with the [robot integration layout](../robots/README.md#adding-a-model).
@@ -335,9 +349,11 @@ cargo run --locked -p hebbian-rua-server -- serve \
 ```
 
 Check `control_groups[].measured_joints` in `GET /v1/robots/{robot_id}/state`.
-In `GET /v1/robots/{robot_id}/robot`, the example reports both
-`supports_joint_moves` and `supports_pose_moves` as false. The gripper
-is present (`has_gripper`) and its opening is observable. The server
+In `GET /v1/robots/{robot_id}/robot`, the example reports
+`supports_joint_moves` and `supports_pose_moves` as false. Its
+`gripper_access` is `observation_only`, so the opening is observable.
+Offer gripper commands only for `commandable`. A group with no gripper
+reports null. The server
 refuses enable and rejects motion jobs, including gripper-only jobs,
 during compilation. A writable gripper can still accept gripper-only jobs
 without a pose planner. Its compilation target uses `gripper_only` when

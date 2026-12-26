@@ -23,7 +23,7 @@ use crate::sync::LockUnpoisoned;
 use hebbian_contracts::MAX_LIVE_FEEDBACK_AGE;
 use hebbian_contracts::{
     CommandRecord, ControlGroupMode, Event, FixedJointOrigin, Frame, Interlock, LoggedEvent,
-    PoseOrientation, PoseProjection, RejectionReason, Sample, UnixNanos,
+    PlantAccess, PoseOrientation, PoseProjection, RejectionReason, Sample, UnixNanos,
 };
 
 const MAXIMUM_PENDING_SAMPLES: usize = 64;
@@ -65,13 +65,6 @@ struct SampleRequest {
 
 // CONSTRAINT: Disconnect clients whose output queue is full so one slow reader cannot stall other clients.
 type ClientSink = tokio::sync::mpsc::Sender<Frame>;
-
-// INVARIANT: Static actuator access selected by the plant owner, independent of live torque state.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum PlantAccess {
-    ObservationOnly,
-    Commandable,
-}
 
 #[derive(Clone)]
 struct Shared {
@@ -341,6 +334,11 @@ impl LinkHandle {
     }
 
     #[must_use]
+    pub fn pose_planner(&self) -> Option<&Planner> {
+        self.planner().filter(|planner| planner.solver().is_some())
+    }
+
+    #[must_use]
     pub fn gripper(&self) -> Option<&crate::config::GripperLimits> {
         self.shared.gripper.as_ref()
     }
@@ -491,7 +489,7 @@ impl LinkHandle {
         joints: &[f64],
         gripper_angle: Option<f64>,
     ) -> Result<PoseProjection, crate::control_group::Rejection> {
-        let planner = self.shared.planner.as_deref().ok_or_else(|| {
+        let planner = self.pose_planner().ok_or_else(|| {
             crate::control_group::rejection(
                 RejectionReason::InvalidTarget,
                 "This control group has no tool link to plan for",

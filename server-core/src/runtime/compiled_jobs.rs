@@ -5,12 +5,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 use anyhow::Context;
 use hebbian_contracts::{
     COMPILATION_SCHEMA_VERSION, CompilationDiagnostic, CompilationTarget, CompiledJob, Job,
-    MotionStrategy,
+    MotionStrategy, PlantAccess,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use hebbian_rua_controller::control_link::{LinkHandle, PlantAccess};
+use hebbian_rua_controller::control_link::LinkHandle;
 
 const MAXIMUM_RETAINED_EXECUTION_COMPILATIONS: usize = 128;
 const MAXIMUM_RETAINED_INSPECTION_COMPILATIONS: usize = 128;
@@ -54,6 +54,17 @@ pub(crate) enum ArtifactLookup {
     Incompatible,
 }
 
+// WHY: A read-only model can still have a planner for geometry and previews.
+pub(super) fn motion_strategy(link: &LinkHandle) -> MotionStrategy {
+    match link.plant_access() {
+        PlantAccess::Commandable if link.has_policy() => MotionStrategy::LearnedPolicy,
+        PlantAccess::Commandable if link.pose_planner().is_some() => MotionStrategy::PlannedIk,
+        PlantAccess::Commandable if link.planner().is_some() => MotionStrategy::PlannedJoints,
+        PlantAccess::Commandable if link.gripper().is_some() => MotionStrategy::GripperOnly,
+        PlantAccess::Commandable | PlantAccess::ObservationOnly => MotionStrategy::ObservationOnly,
+    }
+}
+
 pub(crate) fn server_targets(
     links: &BTreeMap<String, LinkHandle>,
 ) -> anyhow::Result<BTreeMap<String, CompilationTarget>> {
@@ -68,21 +79,7 @@ pub(crate) fn server_targets(
                     configuration_identity: hex::encode(Sha256::digest(configuration)),
                     joint_count: link.config().joint_count,
                     jaw_closing_axis: link.config().jaw_closing_axis,
-                    // WHY: A read-only model can still have a planner for geometry and previews.
-                    control_mode: match link.plant_access() {
-                        PlantAccess::Commandable if link.has_policy() => {
-                            MotionStrategy::LearnedPolicy
-                        }
-                        PlantAccess::Commandable if link.planner().is_some() => {
-                            MotionStrategy::PlannedIk
-                        }
-                        PlantAccess::Commandable if link.gripper().is_some() => {
-                            MotionStrategy::GripperOnly
-                        }
-                        PlantAccess::Commandable | PlantAccess::ObservationOnly => {
-                            MotionStrategy::ObservationOnly
-                        }
-                    },
+                    control_mode: motion_strategy(link),
                     joint_limits: link
                         .config()
                         .lower_limits
@@ -452,7 +449,7 @@ mod tests {
                     controller_group: None,
                     configuration_identity: "configuration-a".into(),
                     joint_count: 1,
-                    jaw_closing_axis: hebbian_contracts::JawClosingAxis::X,
+                    jaw_closing_axis: Some(hebbian_contracts::JawClosingAxis::X),
                     control_mode: MotionStrategy::GripperOnly,
                     joint_limits: vec![[-1.0, 1.0]],
                     max_joint_speed: 1.0,
@@ -499,6 +496,7 @@ mod tests {
             let mode = targets["left"].control_mode;
             assert!(!mode.supports_joint_moves());
             assert!(!mode.supports_pose_moves());
+            assert_eq!(targets["left"].gripper_access(), Some(access));
             assert_eq!(
                 hebbian_rua_compiler::compile(&job, &targets).is_ok(),
                 access == PlantAccess::Commandable

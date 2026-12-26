@@ -1460,7 +1460,14 @@
             "type": "boolean"
           },
           "jaw_closing_axis": {
-            "$ref": "#/components/schemas/JawClosingAxis"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JawClosingAxis"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "joint_count": {
             "format": "uint",
@@ -1493,7 +1500,6 @@
         "required": [
           "configuration_identity",
           "joint_count",
-          "jaw_closing_axis",
           "control_mode",
           "joint_limits",
           "max_joint_speed",
@@ -2688,6 +2694,7 @@
       },
       "ControllerKind": {
         "enum": [
+          "joints",
           "ik",
           "policy"
         ],
@@ -5108,6 +5115,7 @@
       },
       "MotionStrategy": {
         "enum": [
+          "planned_joints",
           "planned_ik",
           "learned_policy",
           "gripper_only",
@@ -5644,6 +5652,14 @@
           "active",
           "done",
           "failed"
+        ],
+        "type": "string"
+      },
+      "PlantAccess": {
+        "description": "Static actuator access selected by the plant owner, independent of live torque state.",
+        "enum": [
+          "observation_only",
+          "commandable"
         ],
         "type": "string"
       },
@@ -7260,8 +7276,16 @@
       },
       "RobotControlGroupCapabilities": {
         "properties": {
-          "has_gripper": {
-            "type": "boolean"
+          "gripper_access": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlantAccess"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "None when the group has no gripper. Only a commandable gripper accepts job targets."
           },
           "joint_count": {
             "format": "uint",
@@ -7285,8 +7309,7 @@
           "joint_names",
           "joint_count",
           "supports_joint_moves",
-          "supports_pose_moves",
-          "has_gripper"
+          "supports_pose_moves"
         ],
         "type": "object"
       },
@@ -7549,12 +7572,15 @@
             ]
           },
           "jaw_closing_axis": {
-            "allOf": [
+            "anyOf": [
               {
                 "$ref": "#/components/schemas/JawClosingAxis"
+              },
+              {
+                "type": "null"
               }
             ],
-            "description": "The tool-frame axis the jaws close along."
+            "description": "The tool-frame axis the jaws close along, absent for joint-only control."
           },
           "joint_names": {
             "items": {
