@@ -340,10 +340,23 @@ pub const PROFILE_DIRECTORY_VARIABLE: &str = "HEBBIAN_PROFILE_DIRECTORY";
 // CONSTRAINT: Override's values win; a table in both keeps the base's other keys. Only
 // top-level tables merge: a value inside one, such as the per-group ports, is
 // replaced whole, so an extending profile can drop the base's control groups.
-fn merge_tables(base: &mut toml::Table, overrides: toml::Table) {
+fn merge_tables(base: &mut toml::Table, overrides: toml::Table) -> anyhow::Result<()> {
     for (key, value) in overrides {
         match (base.get_mut(&key), value) {
             (Some(toml::Value::Table(existing)), toml::Value::Table(section)) => {
+                // INVARIANT: Effort limits and load calibration are specific to
+                // the base profile's unit and cannot be reinterpreted in another.
+                if key == "effort"
+                    && let (Some(previous), Some(next)) =
+                        (existing.get("unit"), section.get("unit"))
+                    && previous != next
+                {
+                    ensure!(
+                        section.contains_key("joint_effort_limits"),
+                        "Changing [effort] unit from {previous} to {next} requires joint_effort_limits in the new unit"
+                    );
+                    existing.remove("reported_load_percent_per_radian_of_lead");
+                }
                 existing.extend(section);
             }
             (_, value) => {
@@ -351,6 +364,7 @@ fn merge_tables(base: &mut toml::Table, overrides: toml::Table) {
             }
         }
     }
+    Ok(())
 }
 
 fn resolve_local_asset(table: &mut toml::Table, key: &str, directory: &Path) {
@@ -437,9 +451,9 @@ fn profile_tables(directory: &Path, name: &str, depth: usize) -> anyhow::Result<
     };
     let mut merged = toml::Table::new();
     for base in bases {
-        merge_tables(&mut merged, profile_tables(directory, &base, depth + 1)?);
+        merge_tables(&mut merged, profile_tables(directory, &base, depth + 1)?)?;
     }
-    merge_tables(&mut merged, tables);
+    merge_tables(&mut merged, tables).with_context(|| format!("Profile {}", path.display()))?;
     Ok(merged)
 }
 
@@ -461,7 +475,7 @@ pub fn load_robot_profile_with_fragments(
     };
     let mut tables = profile_tables(directory, name, 0)?;
     for fragment in fragments {
-        merge_tables(&mut tables, profile_tables(directory, fragment, 0)?);
+        merge_tables(&mut tables, profile_tables(directory, fragment, 0)?)?;
     }
     let repository_root = directory.parent().unwrap_or(Path::new("."));
     robot_assembly::apply_robot_assembly(&mut tables, repository_root)
@@ -492,14 +506,17 @@ fn check_limits(tables: &ProfileTables) -> anyhow::Result<()> {
             tables.trajectory.jerk_limit,
             tables.motion.default_joint_speed,
             tables.motion.max_joint_speed,
-        ]) && positive_and_finite(&tables.effort.joint_effort_limits)
-            && tables
-                .effort
-                .reported_load_percent_per_radian_of_lead
-                .as_ref()
-                .is_none_or(|slopes| positive_and_finite(slopes)),
+        ]) && positive_and_finite(&tables.effort.joint_effort_limits),
         "Rates, limits and timings must be positive and finite"
     );
+    hebbian_rua_controller::config::validate_load_calibration(
+        Some(tables.effort.unit),
+        tables
+            .effort
+            .reported_load_percent_per_radian_of_lead
+            .as_deref(),
+        tables.joint_names.len(),
+    )?;
     ensure!(
         tables.joint_limit_recovery_tolerance_radians.is_finite()
             && tables.joint_limit_recovery_tolerance_radians >= 0.0
