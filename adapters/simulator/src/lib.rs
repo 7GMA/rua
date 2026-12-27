@@ -8,17 +8,16 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail, ensure};
 use hebbian_contracts::{SimHello, SimState, SimStep};
-use serde::Deserialize;
 
 pub use hebbian_rua_controller::config::SimTimeouts;
-use hebbian_rua_controller::plant::{Feedback, Pacing, Plant, PlantWritePermit};
+use hebbian_rua_controller::plant::{Feedback, FeedbackLayout, Pacing, Plant, PlantWritePermit};
 
 pub(crate) const PROTOCOL_VERSION: u32 = 1;
 
 pub struct SocketPlant {
     reader: BufReader<UnixStream>,
     writer: UnixStream,
-    joint_count: usize,
+    layout: FeedbackLayout,
     state: SimState,
     gripper_target: Option<f64>,
     powered: bool,
@@ -70,18 +69,43 @@ impl SocketPlant {
             "The simulator serves joints {:?}, but this control group drives {driven_joints:?}",
             hello.joint_names
         );
-        let has_gripper = driven_joints.len() == joint_count + 1;
-        check_state(&hello.state, joint_count, has_gripper)?;
+        let layout = FeedbackLayout::exact(joint_count, driven_joints.len() == joint_count + 1);
+        check_state(&hello.state, layout)?;
         Ok(Self {
             reader,
             writer: stream,
-            joint_count,
+            layout,
             gripper_target: hello.state.gripper_angle,
             state: hello.state,
             powered: false,
             awaiting_reply: false,
             real_time: timeouts.real_time,
         })
+    }
+
+    fn receive_pending_reply(&mut self) -> anyhow::Result<()> {
+        if !self.awaiting_reply {
+            return Ok(());
+        }
+        let line = read_line(&mut self.reader)?;
+        // INVARIANT: Consuming a complete line frees the next step even if its measurements fail.
+        self.awaiting_reply = false;
+        let reply =
+            serde_json::from_slice(&line).context("The simulator sent an invalid message")?;
+        check_state(&reply, self.layout)?;
+        self.state = reply;
+        Ok(())
+    }
+
+    fn advance_at_rest(&mut self, seconds: f64) -> anyhow::Result<()> {
+        // WHY: A finished, unpowered group must keep stepping with its siblings.
+        // A rejected measurement leaves its last accepted position intact.
+        let measurement = self.receive_pending_reply();
+        if self.powered || self.awaiting_reply {
+            measurement?;
+        }
+        let rest = self.state.positions.clone();
+        self.send_step(&rest, seconds)
     }
 
     fn send_step(&mut self, positions: &[f64], seconds: f64) -> anyhow::Result<()> {
@@ -153,40 +177,22 @@ fn read_hello(
     }
 }
 
-fn check_state(state: &SimState, joint_count: usize, has_gripper: bool) -> anyhow::Result<()> {
-    ensure!(
-        state.positions.len() == joint_count
-            && state.velocities.len() == joint_count
-            && state.efforts.len() == joint_count,
-        "The simulator reported {} positions, {} velocities and {} efforts for {joint_count} joints",
-        state.positions.len(),
-        state.velocities.len(),
-        state.efforts.len()
-    );
-    ensure!(
-        state.gripper_angle.is_some() == has_gripper,
-        "The simulator's gripper does not match the control group's"
-    );
-    ensure!(
-        state
-            .positions
-            .iter()
-            .chain(&state.velocities)
-            .chain(&state.efforts)
-            .chain(&state.gripper_angle)
-            .all(|value| value.is_finite()),
-        "The simulator reported a value that is not finite"
-    );
+fn check_state(state: &SimState, layout: FeedbackLayout) -> anyhow::Result<()> {
+    layout.validate(
+        &state.positions,
+        &state.velocities,
+        &state.efforts,
+        state.gripper_angle,
+    )?;
     Ok(())
 }
 
-fn read_line<T: for<'de> Deserialize<'de>>(
-    reader: &mut BufReader<UnixStream>,
-) -> anyhow::Result<T> {
-    let mut line = String::new();
-    match reader.read_line(&mut line) {
+fn read_line(reader: &mut BufReader<UnixStream>) -> anyhow::Result<Vec<u8>> {
+    let mut line = Vec::new();
+    match reader.read_until(b'\n', &mut line) {
         Ok(0) => bail!("The simulator disconnected"),
-        Ok(_) => serde_json::from_str(&line).context("The simulator sent an invalid message"),
+        Ok(_) if line.ends_with(b"\n") => Ok(line),
+        Ok(_) => bail!("The simulator disconnected during a reply"),
         Err(error)
             if matches!(
                 error.kind(),
@@ -211,19 +217,12 @@ fn read_line<T: for<'de> Deserialize<'de>>(
 
 impl Plant for SocketPlant {
     fn read_feedback_into(&mut self, feedback: &mut Feedback) -> anyhow::Result<()> {
-        if self.awaiting_reply {
-            self.state = read_line(&mut self.reader)?;
-            self.awaiting_reply = false;
-            check_state(&self.state, self.joint_count, self.gripper_target.is_some())?;
-        }
+        self.receive_pending_reply()?;
+        feedback.clear();
         feedback.positions.clone_from(&self.state.positions);
         feedback.velocities.clone_from(&self.state.velocities);
         feedback.efforts.clone_from(&self.state.efforts);
-        feedback.temperatures_celsius.clear();
-        feedback.voltages_volts.clear();
-        feedback.environment_confirmations.clear();
         feedback.gripper_angle = self.state.gripper_angle;
-        feedback.fault = None;
         Ok(())
     }
 
@@ -264,13 +263,7 @@ impl Plant for SocketPlant {
     }
 
     fn advance(&mut self, _permit: &PlantWritePermit, seconds: f64) -> anyhow::Result<()> {
-        // WHY: A control group whose loop has ended is not read any more; take its last reply
-        // before the next step so the simulator is not left waiting.
-        if self.awaiting_reply {
-            self.read_feedback()?;
-        }
-        let rest = self.state.positions.clone();
-        self.send_step(&rest, seconds)
+        self.advance_at_rest(seconds)
     }
 }
 
@@ -328,18 +321,45 @@ mod tests {
         (plant, sim, reader)
     }
 
+    fn read_step(reader: &mut BufReader<UnixStream>) -> SimStep {
+        serde_json::from_slice(&read_line(reader).unwrap()).unwrap()
+    }
+
     #[test]
     fn the_simulator_drives_each_step_and_the_reply_is_read_next_cycle() {
         let (mut plant, mut sim, mut sim_reader) = connected("steps");
         assert_eq!(plant.read_feedback().unwrap().positions, vec![0.25; 2]);
         plant.powered = true;
         plant.send_step(&[0.5, -0.5], 0.01).unwrap();
-        let step: SimStep = read_line(&mut sim_reader).unwrap();
+        let step = read_step(&mut sim_reader);
         assert_eq!(step.positions, vec![0.5, -0.5]);
         assert!(step.powered);
         assert!((step.seconds - 0.01).abs() < f64::EPSILON);
         writeln!(sim, "{}", serde_json::to_string(&state(0.3)).unwrap()).unwrap();
-        assert_eq!(plant.read_feedback().unwrap().positions, vec![0.3; 2]);
+        let mut feedback = Feedback {
+            source_frame_id: Some(
+                serde_json::from_str(r#""00000000-0000-4000-8000-000000000001""#).unwrap(),
+            ),
+            ..Feedback::default()
+        };
+        plant.read_feedback_into(&mut feedback).unwrap();
+        assert_eq!(feedback.positions, vec![0.3; 2]);
+        assert!(feedback.source_frame_id.is_none());
+
+        plant.powered = false;
+        plant.send_step(&[0.0, 0.0], 0.01).unwrap();
+        read_step(&mut sim_reader);
+        let mut unexpected_jaw = state(0.4);
+        unexpected_jaw.gripper_angle = Some(0.0);
+        writeln!(sim, "{}", serde_json::to_string(&unexpected_jaw).unwrap()).unwrap();
+        assert!(plant.read_feedback().is_err());
+        plant.advance_at_rest(0.01).unwrap();
+        let rest = read_step(&mut sim_reader);
+        assert!(!rest.powered);
+        assert_eq!(rest.positions, [0.3; 2]);
+        writeln!(sim, "{{}}").unwrap();
+        plant.advance_at_rest(0.01).unwrap();
+        assert_eq!(read_step(&mut sim_reader).positions, [0.3; 2]);
     }
 
     #[test]
