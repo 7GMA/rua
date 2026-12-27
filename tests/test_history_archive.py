@@ -321,6 +321,21 @@ def test_merge_accepts_an_archive_without_a_session_table(
     assert merged_sessions(archives, tmp_path / "merged") == [session_row()]
 
 
+def test_merge_does_not_run_the_schema_of_an_archive(tmp_path: Path) -> None:
+    older = session_archive(tmp_path / "older", table=False)
+    newer = session_archive(tmp_path / "newer", session_row())
+    with closing(sqlite3.connect(newer / "history.sqlite3")) as history:
+        history.execute("CREATE INDEX planted ON sessions(accounts)")
+
+    merged = tmp_path / "merged"
+    assert merged_sessions([older, newer], merged) == [session_row()]
+    with closing(sqlite3.connect(merged / "history.sqlite3")) as history:
+        assert history.execute(
+            "SELECT name FROM sqlite_schema WHERE type = 'index' "
+            "AND tbl_name = 'sessions' AND sql IS NOT NULL"
+        ).fetchall() == [("sessions_by_start",)]
+
+
 def test_archives_merge_two_robots_and_reconstruct_a_model_decision(
     server_binary: Path, tmp_path: Path
 ) -> None:

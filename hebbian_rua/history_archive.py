@@ -333,6 +333,21 @@ class _SessionRow(NamedTuple):
 
 _SESSION_COLUMNS = ", ".join(_SessionRow._fields)
 
+# WHY: The schema text inside an archive is untrusted, so it is never executed.
+_SESSIONS_SCHEMA = (
+    """
+    CREATE TABLE IF NOT EXISTS sessions (
+        session_id TEXT PRIMARY KEY NOT NULL,
+        started_unix_nano INTEGER NOT NULL,
+        confirmed_unix_nano INTEGER NOT NULL,
+        ended_unix_nano INTEGER,
+        session TEXT NOT NULL CHECK (json_valid(session)),
+        accounts TEXT NOT NULL CHECK (json_valid(accounts))
+    ) STRICT
+    """,
+    "CREATE INDEX IF NOT EXISTS sessions_by_start ON sessions(started_unix_nano)",
+)
+
 
 def _latest_session(stored: _SessionRow, incoming: _SessionRow) -> _SessionRow:
     if stored == incoming:
@@ -356,18 +371,12 @@ def _latest_session(stored: _SessionRow, incoming: _SessionRow) -> _SessionRow:
 
 def _merge_sessions(target: sqlite3.Connection, source: sqlite3.Connection) -> None:
     # CONSTRAINT: Archives from servers without sessions have no table for them.
-    table_query = (
-        "SELECT sql FROM sqlite_schema WHERE tbl_name = 'sessions' AND type = ?"
-    )
-    table = source.execute(table_query, ("table",)).fetchone()
-    if table is None:
+    if not source.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sessions'"
+    ).fetchone():
         return
-    if target.execute(table_query, ("table",)).fetchone() is None:
-        target.execute(table[0])
-        for (index,) in source.execute(
-            f"{table_query} AND sql IS NOT NULL", ("index",)
-        ):
-            target.execute(index)
+    for statement in _SESSIONS_SCHEMA:
+        target.execute(statement)
     for values in source.execute(f"SELECT {_SESSION_COLUMNS} FROM sessions"):
         incoming = _SessionRow(*values)
         stored = target.execute(
