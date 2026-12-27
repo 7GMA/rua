@@ -6,7 +6,7 @@ from argparse import ArgumentParser
 from collections.abc import Generator, Sequence
 from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import TextIO
+from typing import NamedTuple, TextIO
 from uuid import uuid4
 
 DATABASE_NAME = "history.sqlite3"
@@ -308,6 +308,80 @@ def _merge_job_runs(target: sqlite3.Connection, source: sqlite3.Connection) -> N
         _merge_job_events(target, source, run_id)
 
 
+class _SessionRow(NamedTuple):
+    session_id: str
+    started_unix_nano: int
+    confirmed_unix_nano: int
+    ended_unix_nano: int | None
+    session: str
+    accounts: str
+
+    def identity(self) -> tuple[object, ...]:
+        # INVARIANT: Only these two fields change after a session starts.
+        fixed = {
+            name: value
+            for name, value in json.loads(self.session).items()
+            if name not in {"clients", "phase"} and value is not None
+        }
+        return self.started_unix_nano, fixed
+
+    def outcome(self) -> tuple[object, ...] | None:
+        if self.ended_unix_nano is None:
+            return None
+        return self.ended_unix_nano, json.loads(self.session)["phase"]["reason"]
+
+
+_SESSION_COLUMNS = ", ".join(_SessionRow._fields)
+
+
+def _latest_session(stored: _SessionRow, incoming: _SessionRow) -> _SessionRow:
+    if stored == incoming:
+        return stored
+    if stored.identity() != incoming.identity():
+        raise HistoryArchiveError(f"Conflicting session ID {stored.session_id}")
+    # WHY: Crash recovery ends a session without advancing its confirmation time.
+    earlier, later = sorted(
+        (stored, incoming),
+        key=lambda row: (row.confirmed_unix_nano, row.ended_unix_nano is not None),
+    )
+    if earlier.outcome() not in {None, later.outcome()} or (
+        earlier.confirmed_unix_nano == later.confirmed_unix_nano
+        and earlier.outcome() == later.outcome()
+    ):
+        raise HistoryArchiveError(
+            f"Conflicting snapshots of session {stored.session_id}"
+        )
+    return later
+
+
+def _merge_sessions(target: sqlite3.Connection, source: sqlite3.Connection) -> None:
+    # CONSTRAINT: Archives from servers without sessions have no table for them.
+    table_query = (
+        "SELECT sql FROM sqlite_schema WHERE tbl_name = 'sessions' AND type = ?"
+    )
+    table = source.execute(table_query, ("table",)).fetchone()
+    if table is None:
+        return
+    if target.execute(table_query, ("table",)).fetchone() is None:
+        target.execute(table[0])
+        for (index,) in source.execute(
+            f"{table_query} AND sql IS NOT NULL", ("index",)
+        ):
+            target.execute(index)
+    for values in source.execute(f"SELECT {_SESSION_COLUMNS} FROM sessions"):
+        incoming = _SessionRow(*values)
+        stored = target.execute(
+            f"SELECT {_SESSION_COLUMNS} FROM sessions WHERE session_id = ?",
+            (incoming.session_id,),
+        ).fetchone()
+        target.execute(
+            f"INSERT OR REPLACE INTO sessions ({_SESSION_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?)",
+            incoming
+            if stored is None
+            else _latest_session(_SessionRow(*stored), incoming),
+        )
+
+
 # WHY: Accepts the robot's directory itself, or a server's recordings directory when the
 # server runs exactly one robot.
 def robot_recordings(recordings: Path) -> Path:
@@ -346,6 +420,7 @@ def merge_history(sources: Sequence[Path], destination: Path) -> None:
                 for directory in sources[1:]:
                     with closing(_read_history(directory)) as source:
                         source.execute("BEGIN")
+                        _merge_sessions(target, source)
                         _merge_agent_events(target, source)
                         _merge_job_runs(target, source)
                         _merge_trace_sources(target, source)
