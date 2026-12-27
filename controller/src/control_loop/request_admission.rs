@@ -697,6 +697,7 @@ impl AdmittedControlGroupAction<'_> {
 }
 
 #[cfg(test)]
+#[cfg(feature = "host")]
 pub(crate) fn apply_single_request(
     request: crate::control_group_requests::ControlGroupRequest,
     control_group: &mut ControlGroupCore,

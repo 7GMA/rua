@@ -429,7 +429,12 @@ def test_agent_rejects_read_only_feedback_before_enable_or_model_call(
                     tracer_provider=trace.NoOpTracerProvider(),
                 )
             group = client.control_group("arm")
-            state = await group.state()
+            robot = await client.wait_for_state(
+                lambda snapshot: (
+                    snapshot.control_groups[0].sampled_unix_nano is not None
+                )
+            )
+            [state] = robot.control_groups
             assert state.mode == ControlGroupMode.disabled, state.fault
             assert state.last_command is None
             assert requests == []
@@ -533,6 +538,25 @@ def test_agent_turns_a_joint_only_group_and_rejects_unadvertised_calls(
         example=True,
     )
     profiles = REPOSITORY_ROOT / "examples/rotary_joint"
+    resolved = json.loads(
+        subprocess.check_output(
+            [
+                executable,
+                "config",
+                "--profile-directory",
+                profiles,
+                "--profile",
+                "driver",
+                "--control-group",
+                "turntable",
+            ]
+        )
+    )
+    assert resolved["lower_limits"] == pytest.approx([math.radians(-75)])
+    assert resolved["upper_limits"] == pytest.approx([math.radians(75)])
+    assert resolved["backend"]["settings"]["initial_radians"] == pytest.approx(
+        math.radians(10)
+    )
     with server_process(
         executable,
         "--profile-directory",
