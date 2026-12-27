@@ -14,7 +14,6 @@ const REPORTED_OUTCOMES = [
   "interrupted",
 ];
 
-/** Describes the last command when its outcome needs attention, otherwise returns null. */
 export function describeCommandOutcome(command: CommandRecord): string | null {
   const jointErrors =
     command.phase.kind === "finished"
