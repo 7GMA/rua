@@ -24,6 +24,7 @@ from hebbian_rua.client.rua_client import RuaClient
 from hebbian_rua.history_archive import (
     HistoryArchiveError,
     export_history,
+    history_command,
     merge_history,
     query_history,
 )
@@ -546,3 +547,81 @@ def test_a_history_write_failure_stops_the_job_before_its_next_step(
                 """
             )
         asyncio.run(exercise(url))
+
+
+def _history_archive(tmp_path: Path) -> Path:
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    with closing(sqlite3.connect(archive / "history.sqlite3")):
+        pass
+    return archive
+
+
+def test_history_query_writes_json_lines_for_distinct_column_values(
+    tmp_path: Path,
+) -> None:
+    archive = _history_archive(tmp_path)
+    output = io.StringIO()
+    history_command(
+        [
+            "query",
+            str(archive),
+            """
+            SELECT 'robot-a' AS id, 'robot-b' AS ID, 7 AS n, 1.5 AS f, NULL AS z
+            UNION ALL
+            SELECT 'robot-c', 'robot-d', 8, 2.5, NULL
+            """,
+        ],
+        output,
+    )
+    assert [json.loads(line) for line in output.getvalue().splitlines()] == [
+        {"id": "robot-a", "ID": "robot-b", "n": 7, "f": 1.5, "z": None},
+        {"id": "robot-c", "ID": "robot-d", "n": 8, "f": 2.5, "z": None},
+    ]
+
+
+def test_history_query_writes_nothing_for_empty_results(tmp_path: Path) -> None:
+    archive = _history_archive(tmp_path)
+    output = io.StringIO()
+    history_command(["query", str(archive), "SELECT 1 AS n WHERE 0"], output)
+    assert output.getvalue() == ""
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "SELECT 'a' AS id, 'b' AS id",
+        "SELECT 'a' AS id, 'b' AS id WHERE 0",
+    ],
+)
+def test_history_command_rejects_duplicate_column_names(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    statement: str,
+) -> None:
+    archive = _history_archive(tmp_path)
+    output = io.StringIO()
+    with pytest.raises(SystemExit) as raised:
+        history_command(["query", str(archive), statement], output)
+    assert raised.value.code == 1
+    assert output.getvalue() == ""
+    assert "distinct SQL aliases" in capsys.readouterr().err
+
+
+def test_history_query_rejects_writes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    archive = _history_archive(tmp_path)
+    output = io.StringIO()
+    with pytest.raises(SystemExit) as raised:
+        history_command(
+            ["query", str(archive), "CREATE TABLE written (value TEXT)"], output
+        )
+    assert raised.value.code != 0
+    assert capsys.readouterr().err
+    assert output.getvalue() == ""
+    with closing(sqlite3.connect(archive / "history.sqlite3")) as history:
+        tables = history.execute(
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'written'"
+        ).fetchall()
+    assert tables == []

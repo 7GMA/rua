@@ -24,7 +24,7 @@ use crate::connection::{
     DiagnosticReporter, EVENT_STREAM_CLOSED, EventReader, HandshakeError, RunUpdate, Shared,
 };
 use crate::error::{Error, Result};
-use crate::robot_location::RobotLocation;
+use crate::robot_location::{RobotEndpoint, RobotLocation};
 use crate::session::ConnectionSlot;
 
 /// The robot ID a synchronous open needs. Aliases need an API lookup.
@@ -99,6 +99,7 @@ pub struct CommandOptions {
 #[derive(Clone)]
 pub struct RuaClient {
     pub(crate) reader: Arc<EventReader>,
+    pub(crate) endpoint: Arc<RobotEndpoint>,
     http: reqwest::Client,
     tracked_jobs: Option<Arc<Mutex<BTreeSet<String>>>>,
     pub(crate) connection: Arc<ConnectionSlot>,
@@ -169,26 +170,6 @@ impl JobRunHandle {
                 return Ok(record);
             }
         }
-    }
-
-    /// Wait for a single-group motion and return its command record.
-    ///
-    /// # Errors
-    /// Returns a refusal or an incomplete outcome.
-    async fn wait_for_command(&self) -> Result<CommandRecord> {
-        let records = self.wait_for_motion_records().await?;
-        let [entry]: [ControlGroupRecord; 1] = records
-            .try_into()
-            .map_err(|_| Error::Connection("expected one control group record".into()))?;
-        completed(entry.record)
-    }
-
-    async fn wait_for_motion_records(&self) -> Result<Vec<ControlGroupRecord>> {
-        let run = self.wait().await?;
-        if run.requested_steps.len() != 1 {
-            return Err(Error::Connection("expected a one-step motion job".into()));
-        }
-        self.server.motion_records(run).await
     }
 
     /// # Errors
@@ -649,14 +630,18 @@ impl RuaClient {
         authentication: ServerAuthentication,
         diagnostic_reporter: Option<DiagnosticReporter>,
     ) -> Result<Self> {
-        let server = location;
         let http = authentication
             .configure(reqwest::Client::builder().timeout(REPLY_TIMEOUT))
             .build()?;
-        let shared = Shared::new(server, run_after, authentication)
+        let endpoint = Arc::new(RobotEndpoint {
+            location,
+            authentication,
+        });
+        let shared = Shared::new(Arc::clone(&endpoint), run_after)
             .with_diagnostic_reporter(diagnostic_reporter);
         Ok(Self {
             reader: Arc::new(EventReader::new(shared)),
+            endpoint,
             http,
             tracked_jobs: None,
             connection: Arc::default(),
@@ -677,7 +662,7 @@ impl RuaClient {
         // outage. Finding it shares CONNECT_TIMEOUT with the handshake, and a refused
         // connection fails at once.
         let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
-        let found = tokio::time::timeout_at(deadline, self.reader.observations().url.url())
+        let found = tokio::time::timeout_at(deadline, self.endpoint.location.url())
             .await
             .map_err(|_| Error::Timeout("finding the robot"))?;
         found?;
@@ -687,12 +672,12 @@ impl RuaClient {
             stream.wait_for(crate::connection::Inner::handshake_result),
         )
         .await
-        .map_err(|_| Error::Connection(format!("no connection to {}", stream.url)))?;
+        .map_err(|_| Error::Connection(format!("no connection to {}", self.endpoint.location)))?;
         connected.map_err(|error| match error {
             HandshakeError::Closed => Error::Connection(EVENT_STREAM_CLOSED.into()),
             HandshakeError::Refused(error) => Error::Connection(format!(
                 "no server answered at {}: {error}. Check that `serve` is running and the server URL and port are right",
-                stream.url
+                self.endpoint.location
             )),
         })
     }
@@ -703,7 +688,7 @@ impl RuaClient {
     /// [`Error::Timeout`] when no state arrives or [`Error::Connection`] when the event stream is closed.
     pub async fn state(&self) -> Result<RobotState> {
         tokio::time::timeout(CONNECT_TIMEOUT, async {
-            self.reader.observations().url.url().await?;
+            self.endpoint.location.url().await?;
             self.wait_for_live_state(|_| true).await
         })
         .await
@@ -887,14 +872,20 @@ impl RuaClient {
         &self,
         control_group: &str,
         options: CommandOptions,
-    ) -> Result<CommandRecord> {
-        self.start_motion_step(
-            JobStep::single(control_group, ControlGroupCommand::Rehome),
-            options,
-        )
-        .await?
-        .wait_for_command()
-        .await
+    ) -> Result<JobRun> {
+        let run = self
+            .start_motion_step(
+                JobStep::single(control_group, ControlGroupCommand::Rehome),
+                options,
+            )
+            .await?
+            .wait()
+            .await?;
+        if run.requested_steps.len() != 1 {
+            return Err(Error::Connection("expected a one-step motion job".into()));
+        }
+        self.wait_for_motion_state(&run).await?;
+        Ok(run)
     }
 
     async fn start_motion_step(
@@ -944,27 +935,8 @@ impl RuaClient {
         })
     }
 
-    async fn motion_records(&self, run: JobRun) -> Result<Vec<ControlGroupRecord>> {
-        let records = run.steps.into_iter().flatten().collect::<Vec<_>>();
-        if records.is_empty()
-            && let hebbian_contracts::JobRunPhase::Stopped { failure } = run.phase
-        {
-            return Err(Error::Refused {
-                reason: match &failure {
-                    hebbian_contracts::ExecutionFailure::Preparation { reason, .. }
-                    | hebbian_contracts::ExecutionFailure::Admission { reason, .. } => *reason,
-                    hebbian_contracts::ExecutionFailure::DispatchNotStarted { .. }
-                    | hebbian_contracts::ExecutionFailure::AdmissionUnknown { .. }
-                    | hebbian_contracts::ExecutionFailure::Execution { .. }
-                    | hebbian_contracts::ExecutionFailure::Cancellation { .. }
-                    | hebbian_contracts::ExecutionFailure::Authority { .. }
-                    | hebbian_contracts::ExecutionFailure::Runtime { .. } => {
-                        RejectionReason::ControlGroupBusy
-                    }
-                },
-                detail: failure.detail().to_owned(),
-            });
-        }
+    async fn wait_for_motion_state(&self, run: &JobRun) -> Result<()> {
+        let records = run.steps.iter().flatten().collect::<Vec<_>>();
         // WHY: The completion reply can reach the client ahead of its control group-state event.
         let _ = tokio::time::timeout(
             REPLY_TIMEOUT,
@@ -994,7 +966,7 @@ impl RuaClient {
             }),
         )
         .await;
-        Ok(records)
+        Ok(())
     }
 
     /// Wait for a command's record to finish, across reconnects.
@@ -1024,7 +996,7 @@ impl RuaClient {
             () = stream.wait_for_continuous_disconnect(DISCONNECT_PATIENCE) => {
                 return Err(Error::Connection(format!(
                     "{} has been unreachable for too long",
-                    stream.url
+                    self.endpoint.location
                 )));
             }
         };

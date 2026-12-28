@@ -247,12 +247,9 @@ export function GroupControl({
         {controlGroup && (
           <InterlockStatus controlGroup={controlGroup} onMessage={setMessage} />
         )}
-        {lastOutcome?.text &&
-          (lastOutcome.isError ||
-            commandResult(controlGroup?.last_command)?.outcome ===
-              "stopped_short") &&
-          !controlGroup?.fault &&
-          !controlGroup?.active_trip && <p>{lastOutcome.text}</p>}
+        {lastOutcome && !controlGroup?.fault && !controlGroup?.active_trip && (
+          <p>{lastOutcome}</p>
+        )}
         {stopFeedback}
         <p className="empty:hidden" role="status">
           {formatMotionDetail(message)}

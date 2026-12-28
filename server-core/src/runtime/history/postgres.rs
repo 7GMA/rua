@@ -12,10 +12,10 @@ use sqlx_postgres::{PgConnectOptions, PgConnection, PgPool, PgPoolOptions, PgSsl
 use uuid::Uuid;
 
 use super::{
-    AgentEventReceipt, AgentHistoryEvent, AgentHistoryPage, ExecutionTrace, HistoryJobMatch,
-    HistoryMatches, HistoryQuery, HistoryTaskMatch, JobEvent, JobRecordingReference, JobRun,
-    JobSubmissionRecord, OperatorRole, RobotId, SessionId, UnixNanos, event_payload,
-    resolve_interrupted_phase, resolve_interrupted_run, resolve_interrupted_submission,
+    AgentEventReceipt, AgentHistoryEvent, AgentHistoryPage, ExecutionTrace, HistoryMatches,
+    HistoryQuery, JobEvent, JobRecordingReference, JobRun, JobSubmissionRecord, OperatorRole,
+    RobotId, SEARCH_FETCH_LIMIT, SEARCH_LIMIT, SearchRows, SessionId, TaskSearchRow, UnixNanos,
+    event_payload, resolve_interrupted_run, resolve_interrupted_submission, search_matches,
 };
 
 mod sessions;
@@ -27,7 +27,7 @@ pub(super) struct PostgresHistory {
     group: Arc<str>,
 }
 
-type JobSearchRow = (
+type PgJobSearchRow = (
     String,
     Option<String>,
     Option<String>,
@@ -487,8 +487,6 @@ impl PostgresHistory {
         filters: HistoryQuery,
         current_instance: &str,
     ) -> Result<HistoryMatches> {
-        const LIMIT: usize = 100;
-        const FETCH_LIMIT: i64 = 101;
         let text = filters
             .text
             .as_deref()
@@ -521,21 +519,21 @@ impl PostgresHistory {
                 .bind(&filters.model)
                 .bind(filters.failures_only)
                 .bind(role)
-                .bind(FETCH_LIMIT)
+                .bind(SEARCH_FETCH_LIMIT)
                 .bind(filters.robot_id.as_ref().map(RobotId::as_str))
                 .bind(&session_ids)
                 .bind(from)
                 .bind(until)
                 .fetch_all(&mut *transaction)
                 .await?;
-        let jobs: Vec<JobSearchRow> = query_as(include_str!("../postgres_history_jobs.sql"))
+        let jobs: Vec<PgJobSearchRow> = query_as(include_str!("../postgres_history_jobs.sql"))
             .bind(self.group.as_ref())
             .bind(text)
             .bind(&filters.task_id)
             .bind(&filters.model)
             .bind(filters.failures_only)
             .bind(role)
-            .bind(FETCH_LIMIT)
+            .bind(SEARCH_FETCH_LIMIT)
             .bind(Uuid::parse_str(current_instance)?)
             .bind(filters.robot_id.as_ref().map(RobotId::as_str))
             .bind(&session_ids)
@@ -544,12 +542,13 @@ impl PostgresHistory {
             .fetch_all(&mut *transaction)
             .await?;
         transaction.commit().await?;
-        let truncated = tasks.len() > LIMIT || jobs.len() > LIMIT;
+        let tasks_truncated = tasks.len() > usize::from(SEARCH_LIMIT);
+        let jobs_truncated = jobs.len() > usize::from(SEARCH_LIMIT);
         let tasks = tasks
             .into_iter()
-            .take(LIMIT)
+            .take(usize::from(SEARCH_LIMIT))
             .map(|(task_id, description, model, time)| {
-                Ok(HistoryTaskMatch {
+                Ok(TaskSearchRow {
                     task_id,
                     description,
                     model,
@@ -559,14 +558,20 @@ impl PostgresHistory {
             .collect::<Result<_>>()?;
         let jobs = jobs
             .into_iter()
-            .take(LIMIT)
-            .map(|row| job_match(row, current_instance))
+            .take(usize::from(SEARCH_LIMIT))
+            .map(decode_job_search_row)
             .collect::<Result<_>>()?;
-        Ok(HistoryMatches {
-            tasks,
-            jobs,
-            truncated,
-        })
+        Ok(search_matches(
+            SearchRows {
+                rows: tasks,
+                truncated: tasks_truncated,
+            },
+            SearchRows {
+                rows: jobs,
+                truncated: jobs_truncated,
+            },
+            current_instance,
+        ))
     }
 }
 
@@ -579,7 +584,7 @@ pub(super) async fn with_deadline<T>(
         .context("Postgres history operation timed out")?
 }
 
-fn job_match(row: JobSearchRow, current_instance: &str) -> Result<HistoryJobMatch> {
+fn decode_job_search_row(row: PgJobSearchRow) -> Result<super::JobSearchRow> {
     let (
         run_id,
         task_id,
@@ -594,18 +599,14 @@ fn job_match(row: JobSearchRow, current_instance: &str) -> Result<HistoryJobMatc
     ) = row;
     let instance = instance.to_string();
     let phase = phase.as_deref().map(serde_json::from_str).transpose()?;
-    Ok(HistoryJobMatch {
+    Ok(super::JobSearchRow {
         run_id,
         task_id,
         operator: operator.as_deref().map(serde_json::from_str).transpose()?,
         demonstration_label,
-        rejection: resolve_interrupted_submission(
-            rejection,
-            phase.is_some(),
-            &instance,
-            current_instance,
-        ),
-        phase: phase.map(|phase| resolve_interrupted_phase(phase, &instance, current_instance)),
+        rejection,
+        phase,
+        recorded_instance: instance,
         submitted_unix_nano: UnixNanos(time.try_into()?),
         robot_id: robot_id
             .map(RobotId::try_from)
