@@ -4,6 +4,7 @@ import json
 import sqlite3
 import time
 from contextlib import closing
+from itertools import permutations
 from pathlib import Path
 
 import pytest
@@ -280,32 +281,33 @@ def test_merge_keeps_the_latest_snapshot_of_a_session(
     assert merged_sessions([merged, *archives], tmp_path / "again") == [other, later]
 
 
-@pytest.mark.parametrize("reverse", [False, True], ids=["forward", "reverse"])
 @pytest.mark.parametrize(
     "conflicting",
     [
-        pytest.param(session_row(started=11, ended=20), id="start time"),
-        pytest.param(session_row(robot="b", ended=20), id="robot"),
-        pytest.param(session_row(confirmed=30, ended=25), id="end time"),
-        pytest.param(session_row(ended=20, reason="requested"), id="end reason"),
-        pytest.param(session_row(confirmed=30), id="open after its end"),
-        pytest.param(session_row(ended=20, clients=("viewer",)), id="clients"),
+        pytest.param([session_row(started=11, ended=20)], id="start time"),
+        pytest.param([session_row(robot="b", ended=20)], id="robot"),
+        pytest.param([session_row(confirmed=30, ended=25)], id="end time"),
+        pytest.param([session_row(ended=20, reason="requested")], id="end reason"),
+        pytest.param([session_row(confirmed=30)], id="open after its end"),
+        pytest.param([session_row(ended=20, clients=("viewer",))], id="clients"),
+        pytest.param(
+            [session_row(confirmed=30), session_row(confirmed=40, ended=20)],
+            id="open between two confirmations of its end",
+        ),
     ],
 )
-def test_merge_rejects_contradictory_snapshots_of_a_session(
-    tmp_path: Path, *, conflicting: SessionRow, reverse: bool
+def test_merge_rejects_contradictory_snapshots_in_any_order(
+    tmp_path: Path, conflicting: list[SessionRow]
 ) -> None:
     archives = [
-        session_archive(tmp_path / "first", session_row(ended=20)),
-        session_archive(tmp_path / "second", conflicting),
+        session_archive(tmp_path / str(number), row)
+        for number, row in enumerate([session_row(ended=20), *conflicting])
     ]
-    if reverse:
-        archives.reverse()
-
     merged = tmp_path / "merged"
-    with pytest.raises(HistoryArchiveError, match="session"):
-        merge_history(archives, merged)
-    assert not merged.exists()
+    for order in permutations(archives):
+        with pytest.raises(HistoryArchiveError, match="session"):
+            merge_history(order, merged)
+        assert not merged.exists()
 
 
 @pytest.mark.parametrize("reverse", [False, True], ids=["forward", "reverse"])
